@@ -138,12 +138,131 @@ class TestAlgorithms:
             with pytest.raises(InvalidKeyError, match="looks like a JWK"):
                 algo.prepare_key(keyfile.read())
 
+    @pytest.mark.parametrize(
+        "container", ("jwks", "array", "nested-array", "bom-jwks")
+    )
+    def test_hmac_prepare_key_rejects_public_jwk_containers(self, container):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+
+        with open(key_path("jwk_rsa_pub.json")) as keyfile:
+            public_jwk = json.load(keyfile)
+
+        if container == "jwks":
+            key: Any = json.dumps({"keys": [public_jwk]})
+        elif container == "array":
+            key = json.dumps([public_jwk])
+        elif container == "nested-array":
+            key = json.dumps([[public_jwk]])
+        else:
+            key = b"\xef\xbb\xbf" + json.dumps(
+                {"keys": [public_jwk]}
+            ).encode()
+
+        with pytest.raises(InvalidKeyError, match="looks like a JWK"):
+            algo.prepare_key(key)
+
+    def test_hmac_prepare_key_rejects_deep_public_jwk_array(self):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+        depth = 20000
+        key = b"[" * depth + b'{"kty":"RSA"}' + b"]" * depth
+
+        with pytest.raises(InvalidKeyError, match="looks like a JWK"):
+            algo.prepare_key(key)
+
+    def test_hmac_prepare_key_rejects_deep_public_jwk_array_with_escaped_kty(
+        self,
+    ):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+        depth = 20000
+        key = b"[" * depth + b'{"\\u006bty":"RSA"}' + b"]" * depth
+
+        with pytest.raises(InvalidKeyError, match="looks like a JWK"):
+            algo.prepare_key(key)
+
+    def test_hmac_prepare_key_accepts_deep_array_secret_with_kty_string(
+        self,
+    ):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+        depth = 20000
+        key = b'["kty",' + b"[" * depth + b"0" + b"]" * depth + b"]"
+
+        assert algo.prepare_key(key) == key
+
+    def test_hmac_prepare_key_rejects_jwks_with_oversized_integer(self):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+        with open(key_path("jwk_rsa_pub.json")) as keyfile:
+            public_jwk = json.load(keyfile)
+        key = json.dumps({"keys": [public_jwk], "extra": 0})
+        key = key.replace('"extra": 0', '"extra": ' + "1" * 5000)
+
+        with pytest.raises(InvalidKeyError, match="looks like a JWK"):
+            algo.prepare_key(key)
+
+    @pytest.mark.parametrize(
+        "encoding",
+        [
+            "utf-8",
+            "utf-8-sig",
+            "utf-16",
+            "utf-16-le",
+            "utf-16-be",
+            "utf-32",
+            "utf-32-le",
+            "utf-32-be",
+        ],
+    )
+    def test_hmac_prepare_key_rejects_bom_prefixed_jwk_json(self, encoding):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+
+        with open(key_path("jwk_rsa_pub.json"), encoding="utf-8") as keyfile:
+            with pytest.raises(InvalidKeyError, match="looks like a JWK"):
+                algo.prepare_key((" \n" + keyfile.read()).encode(encoding))
+
     def test_hmac_prepare_key_accepts_json_without_kty(self):
         # JSON that doesn't look like a JWK (no "kty") should not be misclassified.
         algo = HMACAlgorithm(HMACAlgorithm.SHA256)
 
         key = algo.prepare_key('{"this": "is just a json-shaped secret"}')
         assert key == b'{"this": "is just a json-shaped secret"}'
+
+    def test_hmac_prepare_key_accepts_deep_non_jwk_bytes(self):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+        key = b"[" * 1100 + b"0" + b"]" * 1100
+
+        assert algo.prepare_key(key) == key
+
+    def test_hmac_prepare_key_rejects_deep_jwk_object(self):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+        key = b'{"kty":"RSA","nested":' + b"[" * 1100 + b"0" + b"]" * 1100 + b"}"
+
+        with pytest.raises(InvalidKeyError, match="looks like a JWK"):
+            algo.prepare_key(key)
+
+    @pytest.mark.parametrize(
+        "encoding",
+        [
+            "utf-8",
+            "utf-8-sig",
+            "utf-16",
+            "utf-16-le",
+            "utf-16-be",
+            "utf-32",
+            "utf-32-le",
+            "utf-32-be",
+        ],
+    )
+    def test_hmac_prepare_key_rejects_deep_jwk_with_surrogate(self, encoding):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+        key = (
+            '{"kty":"RSA","extra":"\ud800","nested":'
+            + "[" * 1100
+            + "0"
+            + "]" * 1100
+            + "}"
+        ).encode(encoding, errors="surrogatepass")
+
+        with pytest.raises(InvalidKeyError, match="looks like a JWK"):
+            algo.prepare_key(key)
 
     @crypto_required
     def test_rsa_should_parse_pem_public_key(self):

@@ -278,18 +278,75 @@ class HMACAlgorithm(Algorithm):
         # non-key-shaped input naturally. Even a symmetric (kty=oct) JWK
         # should be loaded via PyJWK / from_jwk rather than fed as raw JSON
         # bytes (whose contents are not the secret material).
-        stripped = key_bytes.lstrip()
-        if stripped.startswith(b"{"):
+        try:
+            jwk_obj = json.loads(key_bytes, parse_int=lambda _: 0)
+        except RecursionError:
             try:
-                jwk_obj = json.loads(key_bytes)
-            except ValueError:
-                jwk_obj = None
-            if isinstance(jwk_obj, dict) and "kty" in jwk_obj:
+                decoded_key = key_bytes.decode(
+                    json.detect_encoding(key_bytes), errors="surrogatepass"
+                )
+            except UnicodeError:
+                decoded_key = ""
+            stripped_key = decoded_key.lstrip("\ufeff \t\r\n")
+            has_jwk_member = False
+            index = 0
+            while index < len(decoded_key):
+                if decoded_key[index] != '"':
+                    index += 1
+                    continue
+                end = index + 1
+                while end < len(decoded_key):
+                    if decoded_key[end] == "\\":
+                        end += 2
+                    elif decoded_key[end] == '"':
+                        break
+                    else:
+                        end += 1
+                if end >= len(decoded_key):
+                    break
+                next_index = end + 1
+                while next_index < len(decoded_key) and decoded_key[
+                    next_index
+                ] in " \t\r\n":
+                    next_index += 1
+                if next_index < len(decoded_key) and decoded_key[next_index] == ":":
+                    try:
+                        has_jwk_member = json.loads(
+                            decoded_key[index : end + 1]
+                        ) == "kty"
+                    except ValueError:
+                        pass
+                    if has_jwk_member:
+                        break
+                index = end + 1
+            if stripped_key.startswith("{") or (
+                stripped_key.startswith("[") and has_jwk_member
+            ):
                 raise InvalidKeyError(
                     "The specified key looks like a JWK and should not be "
                     "used directly as an HMAC secret. Load it via "
                     "PyJWK / HMACAlgorithm.from_jwk first."
-                )
+                ) from None
+            jwk_obj = None
+        except ValueError:
+            jwk_obj = None
+        contains_jwk_member = False
+        objects_to_check = [jwk_obj]
+        while objects_to_check:
+            obj = objects_to_check.pop()
+            if isinstance(obj, dict):
+                if "kty" in obj:
+                    contains_jwk_member = True
+                    break
+                objects_to_check.extend(obj.values())
+            elif isinstance(obj, list):
+                objects_to_check.extend(obj)
+        if contains_jwk_member:
+            raise InvalidKeyError(
+                "The specified key looks like a JWK and should not be "
+                "used directly as an HMAC secret. Load it via "
+                "PyJWK / HMACAlgorithm.from_jwk first."
+            )
 
         return key_bytes
 
